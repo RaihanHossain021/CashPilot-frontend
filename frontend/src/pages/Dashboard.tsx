@@ -1,0 +1,666 @@
+import { useQuery } from '@tanstack/react-query'
+import { useAppLanguage, bn, type AppLanguage } from '../components/LanguageContext'
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
+import { api, formatMoney } from '../api'
+import type { ForecastResponse, ScenarioRequestPayload } from '../types'
+
+interface DashboardPageProps {
+  onOpenScenario?: (scenario: ScenarioRequestPayload) => void
+}
+
+const DIMENSION_LABEL: Record<string, string> = {
+  record_completeness: 'Financial History',
+  liquidity_buffer: 'Cash Available Today',
+  projected_resilience: 'Future Cash Position',
+  working_capital_efficiency: 'Stock & Customer Payments',
+}
+
+const EVIDENCE_META: Record<string, { label: string }> = {
+  opening_cash_set: {
+    label: 'Starting cash recorded',
+  },
+  history_days: {
+    label: 'Days of records available',
+  },
+  tx_missing_due_date: {
+    label: 'Credit entries missing a payment date',
+  },
+  cash_on_hand: {
+    label: 'Cash available now',
+  },
+  min_cash_reserve: {
+    label: 'Your cash reserve goal',
+  },
+  reserve_coverage_ratio: {
+    label: 'Cash compared with your reserve goal',
+  },
+  horizon_days: {
+    label: 'Forecast period',
+  },
+  lowest_cash_amount: {
+    label: 'Lowest forecast cash balance',
+  },
+  lowest_cash_date: {
+    label: 'Date of lowest forecast balance',
+  },
+  estimated_cash_gap_vs_reserve: {
+    label: 'Forecast amount below your reserve',
+  },
+  estimated_cash_gap_vs_zero: {
+    label: 'Forecast amount below zero',
+  },
+  slow_stock_value_flagged: {
+    label: 'Money tied up in slower-selling products',
+  },
+  slow_stock_pct_of_inventory: {
+    label: 'Share of stock value in slower-selling products',
+  },
+  overdue_receivables: {
+    label: 'Overdue customer payments',
+  },
+  overdue_receivables_pct: {
+    label: 'Share of customer balances overdue',
+  },
+}
+
+function formatDisplayMoney(value: string | number, currency: string): string {
+  const amount = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(amount)) return `${value} ${currency}`
+  const formatted = Math.abs(amount).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })
+  const signed = amount < 0 ? `-${formatted}` : formatted
+  return currency.toUpperCase() === 'BDT' ? `৳${signed}` : `${signed} ${currency}`
+}
+
+function formatDashboardMoney(value: string | number, currency: string): string {
+  const amount = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(amount)) return `${value} ${currency}`
+  const formatted = Math.abs(amount).toLocaleString('en-US', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  })
+  const signed = amount < 0 ? `-${formatted}` : formatted
+  return currency.toUpperCase() === 'BDT' ? `৳${signed}` : `${signed} ${currency}`
+}
+
+function formatForecastAxisMoney(value: number, currency: string): string {
+  const absAmount = Math.abs(value)
+  const compact = absAmount >= 1_000_000
+    ? `${(absAmount / 1_000_000).toLocaleString('en-US', { maximumFractionDigits: 1 })}m`
+    : absAmount >= 1_000
+      ? `${(absAmount / 1_000).toLocaleString('en-US', { maximumFractionDigits: 0 })}k`
+      : absAmount.toLocaleString('en-US', { maximumFractionDigits: 0 })
+  const signed = value < 0 ? `-${compact}` : compact
+  return currency.toUpperCase() === 'BDT' ? `৳${signed}` : `${signed} ${currency}`
+}
+
+function formatReadableDate(value: string, language: AppLanguage = 'en'): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) return value
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  return new Intl.DateTimeFormat(language === 'bn' ? 'bn-BD' : 'en-GB', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(date)
+}
+
+function formatPaymentDate(value: string, language: AppLanguage): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) return value
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  return new Intl.DateTimeFormat(language === 'bn' ? 'bn-BD' : 'en-GB', {
+    day: 'numeric',
+    month: 'long',
+  }).format(date)
+}
+
+function formatChartDate(value: string, includeYear = false, language: AppLanguage = 'en'): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) return value
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  return new Intl.DateTimeFormat(language === 'bn' ? 'bn-BD' : 'en-GB', {
+    day: 'numeric',
+    month: includeYear ? 'long' : 'short',
+    ...(includeYear ? { year: 'numeric' as const } : {}),
+  }).format(date)
+}
+
+function formatFinancialCopy(value: string, fallbackCurrency: string): string {
+  return value
+    .replace(/([+-]?)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s+([A-Z]{3})\b/g, (_match, sign: string, amountText: string, currency: string) => {
+      const amount = Number(amountText.replaceAll(',', '')) * (sign === '-' ? -1 : 1)
+      const formatted = formatDisplayMoney(amount, currency || fallbackCurrency)
+      return sign === '+' && amount >= 0 ? `+${formatted}` : formatted
+    })
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, formatReadableDate)
+    .replace(/lowest projected cash/gi, 'lowest forecast cash balance')
+    .replace(/projected cash/gi, 'forecast cash')
+    .replace(/reserve gap/gi, 'shortfall below your reserve')
+    .replace(/cash[- ]gap/gi, 'cash shortfall')
+    .replace(/overdue receivables/gi, 'overdue customer payments')
+    .replace(/receivables/gi, 'customer payments')
+    .replace(/slow-moving stock/gi, 'products that are selling slowly')
+    .replace(/slow stock/gi, 'slower-selling products')
+    .replace(/minimum cash reserve/gi, 'cash reserve goal')
+    .replace(/min cash reserve/gi, 'cash reserve goal')
+    .replace(/cash-on-hand/gi, 'cash available')
+    .replace(/cash on hand/gi, 'cash available')
+    .replace(/due dates/gi, 'payment dates')
+    .replace(/due date/gi, 'payment date')
+    .replace(/limited data/gi, 'limited financial history')
+    .replace(/baseline estimates are provisional/gi, 'the forecast is an estimate and may change')
+    .replace(/payment moves outside this period/gi, 'the payment would fall after this forecast period')
+    .replace(/cash impact/gi, 'effect on forecast cash')
+}
+
+function formatEvidenceValue(key: string, value: string, currency: string, language: AppLanguage = 'en'): string {
+  if (key === 'opening_cash_set') return bn(language, value === 'true' ? 'Recorded' : 'Not recorded')
+  if (key === 'lowest_cash_date') return formatReadableDate(value, language)
+  if (['cash_on_hand', 'min_cash_reserve', 'lowest_cash_amount', 'estimated_cash_gap_vs_reserve', 'estimated_cash_gap_vs_zero', 'slow_stock_value_flagged', 'overdue_receivables'].includes(key)) {
+    return formatDisplayMoney(value, currency)
+  }
+  if (key.endsWith('_pct')) {
+    const amount = Number(value)
+    return Number.isFinite(amount)
+      ? `${amount.toLocaleString('en-US', { maximumFractionDigits: 2 })}%`
+      : value
+  }
+  if (key === 'reserve_coverage_ratio') {
+    const ratio = /^(-?\d+(?:\.\d+)?)x$/.exec(value)
+    return ratio
+      ? `${Number(ratio[1]).toLocaleString('en-US', { maximumFractionDigits: 2 })}x`
+      : value
+  }
+  if (key === 'history_days' || key === 'horizon_days') {
+    return `${value} ${bn(language, value === '1' ? 'day' : 'days')}`
+  }
+  if (key === 'tx_missing_due_date') {
+    const count = Number(value)
+    return `${value} ${bn(language, count === 1 ? 'entry' : 'entries')}`
+  }
+  return formatFinancialCopy(value, currency)
+}
+
+function getDimensionSummary(
+  key: string,
+  evidence: Record<string, string>,
+  currency: string,
+  language: AppLanguage = 'en',
+): string {
+  if (key === 'record_completeness') {
+    const cashRecorded = evidence.opening_cash_set === 'true'
+    const days = formatEvidenceValue('history_days', evidence.history_days ?? '0', currency, language)
+    const missing = Number(evidence.tx_missing_due_date ?? 0)
+    if (language === 'bn') {
+      return `আপনার কাছে ${days} দিনের আর্থিক হিসাব আছে। প্রারম্ভিক নগদ ${cashRecorded ? 'নথিভুক্ত হয়েছে' : 'এখনো নথিভুক্ত হয়নি'}${missing > 0 ? `, এবং ${missing}টি বাকির লেনদেনে পরিশোধের তারিখ দেওয়া নেই` : '।'}`
+    }
+    return `You have ${days} of financial records. Starting cash is ${cashRecorded ? 'recorded' : 'not recorded'}${missing > 0 ? `, and ${missing} credit ${missing === 1 ? 'entry is' : 'entries are'} missing a payment date` : ''}.`
+  }
+  if (key === 'liquidity_buffer') {
+    if (language === 'bn') {
+      return `লেনদেনের খাতায় আজ হাতে নগদ ${formatEvidenceValue('cash_on_hand', evidence.cash_on_hand ?? '0', currency, language)}; জরুরি সঞ্চয়ের লক্ষ্য ${formatEvidenceValue('min_cash_reserve', evidence.min_cash_reserve ?? '0', currency, language)}।`
+    }
+    return `Your ledger shows ${formatEvidenceValue('cash_on_hand', evidence.cash_on_hand ?? '0', currency, language)} available today, against a cash reserve goal of ${formatEvidenceValue('min_cash_reserve', evidence.min_cash_reserve ?? '0', currency, language)}.`
+  }
+  if (key === 'projected_resilience') {
+    const low = formatEvidenceValue('lowest_cash_amount', evidence.lowest_cash_amount ?? '0', currency, language)
+    const date = formatEvidenceValue('lowest_cash_date', evidence.lowest_cash_date ?? '', currency, language)
+    const days = formatEvidenceValue('horizon_days', evidence.horizon_days ?? '0', currency, language)
+    const reserveGap = Number(evidence.estimated_cash_gap_vs_reserve ?? 0)
+    const zeroGap = Number(evidence.estimated_cash_gap_vs_zero ?? 0)
+    if (language === 'bn') {
+      const forecastNote = zeroGap > 0
+        ? `নগদ ${formatEvidenceValue('estimated_cash_gap_vs_zero', evidence.estimated_cash_gap_vs_zero, currency, language)} শূন্যের নিচে নামতে পারে।`
+        : reserveGap > 0
+          ? `এটি জরুরি সঞ্চয়ের লক্ষ্যের চেয়ে ${formatEvidenceValue('estimated_cash_gap_vs_reserve', evidence.estimated_cash_gap_vs_reserve, currency, language)} কম।`
+          : 'নগদ জরুরি সঞ্চয়ের লক্ষ্যের সমান বা তার বেশি থাকবে বলে ধারণা করা হচ্ছে।'
+      return `আগামী ${days} দিনে পূর্বাভাস অনুযায়ী ${date}-এ নগদ সর্বনিম্ন ${low} হতে পারে। ${forecastNote}`
+    }
+    const outlook = zeroGap > 0
+      ? `It may fall ${formatEvidenceValue('estimated_cash_gap_vs_zero', evidence.estimated_cash_gap_vs_zero, currency)} below zero.`
+      : reserveGap > 0
+        ? `That is ${formatEvidenceValue('estimated_cash_gap_vs_reserve', evidence.estimated_cash_gap_vs_reserve, currency)} below your reserve goal.`
+        : 'It is expected to stay at or above your reserve goal.'
+    return `Over the next ${days}, the forecast estimates a low of ${low} on ${date}. ${outlook}`
+  }
+  if (key === 'working_capital_efficiency') {
+    if (language === 'bn') {
+      return `ধীরগতিতে বিক্রি হওয়া পণ্যে ${formatEvidenceValue('slow_stock_value_flagged', evidence.slow_stock_value_flagged ?? '0', currency, language)} আটকে আছে (${formatEvidenceValue('slow_stock_pct_of_inventory', evidence.slow_stock_pct_of_inventory ?? '0', currency, language)} মজুতের মূল্যের মধ্যে)। গ্রাহকদের কাছে ${formatEvidenceValue('overdue_receivables', evidence.overdue_receivables ?? '0', currency, language)} মেয়াদোত্তীর্ণ পাওনা রয়েছে (${formatEvidenceValue('overdue_receivables_pct', evidence.overdue_receivables_pct ?? '0', currency, language)} গ্রাহকের মোট বকেয়ার মধ্যে)।`
+    }
+    return `${formatEvidenceValue('slow_stock_value_flagged', evidence.slow_stock_value_flagged ?? '0', currency)} is tied up in slower-selling products (${formatEvidenceValue('slow_stock_pct_of_inventory', evidence.slow_stock_pct_of_inventory ?? '0', currency)} of stock value). Customers have ${formatEvidenceValue('overdue_receivables', evidence.overdue_receivables ?? '0', currency)} in overdue payments (${formatEvidenceValue('overdue_receivables_pct', evidence.overdue_receivables_pct ?? '0', currency)} of customer balances).`
+  }
+  return ''
+}
+
+function getReadinessAction(key: string, status: string, language: AppLanguage): string {
+  if (language === 'en') return ''
+  if (key === 'record_completeness') {
+    if (status === 'red') return 'লেনদেনের খাতায় ব্যবসা শুরুর সময়কার নগদের পরিমাণ নথিভুক্ত করুন।'
+    if (status === 'amber') return 'প্রতিদিনের লেনদেন নথিভুক্ত করতে থাকুন এবং বাকির লেনদেনে পরিশোধের তারিখ দিন।'
+    return 'লেনদেনের খাতা নিয়মিত হালনাগাদ রাখুন।'
+  }
+  if (key === 'liquidity_buffer') {
+    return status === 'green'
+      ? 'বর্তমান নগদ সঞ্চয় জরুরি লক্ষ্যের চেয়ে যথেষ্ট বেশি।'
+      : 'হাতে ন্যূনতম নগদ সঞ্চয়ের দেড় গুণ রাখার চেষ্টা করুন।'
+  }
+  if (key === 'projected_resilience') {
+    if (status === 'red') return 'নতুন ঋণের কথা ভাবার আগে মেয়াদোত্তীর্ণ পাওনা আদায়, ধীরগতির পণ্যে আটকে থাকা অর্থ কাজে লাগানো বা সামনের বকেয়া পরিশোধ পিছিয়ে দেওয়ার সুযোগ দেখুন।'
+    if (status === 'amber') return 'জরুরি সঞ্চয় বজায় রাখতে গ্রাহকের কাছ থেকে পাওনা দ্রুত আদায় বা সামনের পুনঃক্রয় কমানোর কথা ভাবুন।'
+    return 'পূর্বাভাসে নগদ জরুরি সঞ্চয়ের লক্ষ্যের ওপরে থাকবে।'
+  }
+  if (key === 'working_capital_efficiency') {
+    return status === 'green'
+      ? 'পণ্য বিক্রির গতি ও গ্রাহকের কাছ থেকে পাওনা আদায়ের অবস্থা ভালো।'
+      : 'মেয়াদোত্তীর্ণ পাওনা আদায়ে যোগাযোগ করুন এবং নগদ হাতে পেতে ধীরগতির পণ্যে ছাড় বা প্রচারের কথা ভাবুন।'
+  }
+  return ''
+}
+
+function getReadinessStatusLabel(status: 'green' | 'amber' | 'red', language: AppLanguage): string {
+  if (language === 'bn') {
+    return {
+      green: 'ভালো',
+      amber: 'মনোযোগ প্রয়োজন',
+      red: 'ঝুঁকিতে',
+    }[status]
+  }
+  return status === 'green' ? 'Healthy' : status === 'amber' ? 'Needs attention' : 'At risk'
+}
+
+function getUpcomingPayments(forecast: ForecastResponse) {
+  const horizonEnd = forecast.daily[forecast.daily.length - 1]?.date
+  return forecast.causes
+    .filter((cause) =>
+      cause.kind === 'outflow' &&
+      cause.due_on !== null &&
+      cause.due_on >= forecast.as_of &&
+      (!horizonEnd || cause.due_on <= horizonEnd),
+    )
+    .sort((left, right) => (left.due_on ?? '').localeCompare(right.due_on ?? ''))
+    .slice(0, 4)
+}
+
+function getPaymentName(label: string): string {
+  const separator = label.indexOf(': ')
+  return separator === -1 ? label : label.slice(separator + 2)
+}
+
+function DashboardKpiIcon({ name }: { name: 'cash' | 'forecast' | 'inventory' | 'receivables' | 'payables' }) {
+  const shared = {
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.7,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    className: 'h-[18px] w-[18px]',
+    'aria-hidden': true as const,
+  }
+  switch (name) {
+    case 'cash':
+      return <svg {...shared}><rect x="3" y="5.5" width="18" height="14" rx="2.5" /><path d="M3 9h18m-5 4h3m-13-10h13" /></svg>
+    case 'forecast':
+      return <svg {...shared}><path d="M4 19V5m0 14h16" /><path d="m7 15 4-4 3 2 5-6m-4 0h4v4" /></svg>
+    case 'inventory':
+      return <svg {...shared}><path d="m4 7 8-4 8 4v9l-8 5-8-5V7Z" /><path d="m4.5 7.5 7.5 4 7.5-4M12 12v8" /></svg>
+    case 'receivables':
+      return <svg {...shared}><circle cx="9" cy="8" r="3" /><path d="M3.5 19a5.5 5.5 0 0 1 11 0m2-10h4m-2-2 2 2-2 2" /></svg>
+    case 'payables':
+      return <svg {...shared}><circle cx="8" cy="8" r="4" /><path d="M3 18h4l2 2h5a2 2 0 0 0 0-4h-3m4-7 5-5m-5 0h5v5" /></svg>
+  }
+}
+
+export function DashboardPage(_props: DashboardPageProps) {
+  const { language } = useAppLanguage()
+
+  const dashboardQuery = useQuery({
+    queryKey: ['dashboard', 14],
+    queryFn: () => api.getDashboard(14),
+  })
+
+  const forecastQuery = useQuery({
+    queryKey: ['forecast', 14],
+    queryFn: () => api.getForecast(14),
+  })
+
+  if (dashboardQuery.isLoading) {
+    return (
+      <div className="space-y-6">
+        <div className="h-56 animate-pulse rounded-3xl bg-[var(--surface-secondary)]" />
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          {[1, 2, 3, 4, 5].map((n) => (
+            <div key={n} className="h-32 animate-pulse rounded-2xl bg-[var(--surface-secondary)]" />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[2fr_1fr]">
+          <div className="glass-panel h-64 animate-pulse rounded-2xl" />
+          <div className="glass-panel h-64 animate-pulse rounded-2xl" />
+        </div>
+      </div>
+    )
+  }
+
+  if (dashboardQuery.isError || !dashboardQuery.data) {
+    return (
+      <div className="glass-panel rounded-2xl p-6 border-red-200 text-red-800">
+        <h2 className="font-semibold">{bn(language, 'Unable to load dashboard')}</h2>
+        <p className="text-sm mt-1">{dashboardQuery.error?.message ?? 'Unknown error'}</p>
+      </div>
+    )
+  }
+
+  const d = dashboardQuery.data
+  const fc = forecastQuery.data
+  const hasGap = Number(d.estimated_cash_gap_vs_reserve) > 0
+  const actualCash = Number(d.cash_on_hand)
+  const chartData = fc
+    ? [
+        {
+          date: fc.as_of,
+          projectedCash: actualCash,
+        },
+        ...fc.daily.map((day) => ({
+          date: day.date,
+          projectedCash: Number(day.closing_cash),
+        })),
+      ]
+    : []
+  const upcomingPayments = fc ? getUpcomingPayments(fc) : []
+  const cashOutlookHeading = d.incomplete_data
+    ? language === 'bn'
+      ? 'প্রারম্ভিক নগদ নথিভুক্ত করে নির্ভরযোগ্য পূর্বাভাস দেখুন।'
+      : 'Record your opening cash to get a more reliable forecast.'
+    : hasGap
+      ? language === 'bn'
+        ? <>জরুরি সঞ্চয়ের লক্ষ্যের নিচে <span className="cp-command-amount">{formatMoney(d.estimated_cash_gap_vs_reserve, d.currency)}</span> নগদ ঘাটতি হতে পারে{d.gap_date ? ` — ${formatReadableDate(d.gap_date, language)}` : ''}।</>
+        : <>A cash gap of <span className="cp-command-amount">{formatMoney(d.estimated_cash_gap_vs_reserve, d.currency)}</span> below reserve is expected{d.gap_date ? ` around ${formatReadableDate(d.gap_date)}` : ''}.</>
+      : language === 'bn'
+        ? <>আগামী {d.period_days} দিন নগদ জরুরি সঞ্চয়ের লক্ষ্য <span className="cp-command-amount">{formatMoney(d.min_cash_reserve, d.currency)}</span>-এর ওপরে থাকার সম্ভাবনা রয়েছে।</>
+        : <>For the next {d.period_days} days, cash is expected to stay above the reserve of <span className="cp-command-amount">{formatMoney(d.min_cash_reserve, d.currency)}</span>.</>
+  const cashOutlookDescription = d.incomplete_data
+    ? language === 'bn'
+      ? <>এখন হাতে নগদ {formatMoney(d.cash_on_hand, d.currency)}। প্রতিদিনের লেনদেন ও পরিশোধের তথ্য হালনাগাদ রাখুন।</>
+      : <>Current cash on hand is {formatMoney(d.cash_on_hand, d.currency)}. Keep transaction and payment details up to date.</>
+    : hasGap
+      ? language === 'bn'
+        ? <>এখন হাতে নগদ {formatMoney(d.cash_on_hand, d.currency)}। আসন্ন বকেয়া পরিশোধ ও ধীরগতির পণ্যে আটকে থাকা অর্থ পর্যালোচনা করুন।</>
+        : <>Current cash on hand is {formatMoney(d.cash_on_hand, d.currency)}. Review upcoming payables and money tied up in slow-moving stock.</>
+      : language === 'bn'
+        ? <>এখন হাতে নগদ {formatMoney(d.cash_on_hand, d.currency)}। সরবরাহকারীর পাওনা ও ধীরগতির পণ্যের দিকে নজর রাখুন।</>
+        : <>Current cash on hand is {formatMoney(d.cash_on_hand, d.currency)}. Keep monitoring payables and slow-moving stock.</>
+
+  return (
+    <div className="cp-dashboard space-y-6 cp-enter">
+      <section className="glass-slate cp-command-banner rounded-3xl p-6 text-white sm:p-7">
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`cp-cash-status-badge ${hasGap ? 'cp-cash-status-alert' : d.incomplete_data ? 'cp-cash-status-incomplete' : 'cp-cash-status-healthy'} inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-medium`}>
+              <span className="cp-cash-status-icon" aria-hidden="true">
+                {hasGap || d.incomplete_data ? (
+                  <svg viewBox="0 0 20 20" fill="none" className="h-3.5 w-3.5">
+                    <path d="M10 2.5 18 17H2L10 2.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+                    <path d="M10 7v4m0 2.5v.1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 20 20" fill="none" className="h-3.5 w-3.5">
+                    <path d="m4.5 10.2 3.6 3.5 7.4-7.4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                )}
+              </span>
+              {d.incomplete_data
+                ? bn(language, 'Incomplete data', 'তথ্য অসম্পূর্ণ')
+                : hasGap
+                  ? bn(language, 'Projected Cash Gap Alert (14-day forecast)', 'সম্ভাব্য নগদ ঘাটতি (১৪ দিনের পূর্বাভাস)')
+                  : bn(language, 'Liquidity Healthy', 'নগদ স্থিতি ভালো')}
+            </span>
+          </div>
+          <h1 className="cp-command-title text-2xl font-semibold tracking-tight sm:text-3xl">
+            {cashOutlookHeading}
+          </h1>
+          <p className="cp-command-description text-sm">{cashOutlookDescription}</p>
+        </div>
+      </section>
+
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="glass-panel cp-card-lift cp-kpi-card rounded-2xl p-5">
+          <div className="cp-kpi-label flex items-center gap-2">
+            <span className="cp-kpi-icon"><DashboardKpiIcon name="cash" /></span>
+            <p className="text-xs font-medium text-slate-500">{bn(language, 'Cash on hand', 'হাতে নগদ')}</p>
+          </div>
+          <p className="mt-2 text-xl font-semibold text-[#0d7480] tabular-nums">{formatMoney(d.cash_on_hand, d.currency)}</p>
+          <p className="mt-1 text-xs text-slate-500">{bn(language, 'Reserve')}: {formatMoney(d.min_cash_reserve, d.currency)}</p>
+        </div>
+
+        <div className="glass-panel cp-card-lift cp-kpi-card rounded-2xl p-5">
+          <div className="cp-kpi-label flex items-center gap-2">
+            <span className="cp-kpi-icon"><DashboardKpiIcon name="forecast" /></span>
+            <p className="text-xs font-medium text-slate-500">{bn(language, 'Estimated cash gap (14d)', 'সম্ভাব্য নগদ ঘাটতি (১৪ দিন)')}</p>
+          </div>
+          <p className={`mt-2 text-xl font-semibold tabular-nums ${hasGap ? 'text-red-700' : 'text-emerald-700'}`}>
+            {formatMoney(d.estimated_cash_gap_vs_reserve, d.currency)}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            {hasGap && d.gap_date
+              ? `${bn(language, 'Lowest on')} ${formatPaymentDate(d.gap_date, language)}`
+              : bn(language, 'No reserve breach')}
+          </p>
+        </div>
+
+        <div className="glass-panel cp-card-lift cp-kpi-card rounded-2xl p-5">
+          <div className="cp-kpi-label flex items-center gap-2">
+            <span className="cp-kpi-icon"><DashboardKpiIcon name="inventory" /></span>
+            <p className="text-xs font-medium text-slate-500">{bn(language, 'Slow stock', 'ধীরগতির পণ্য')}</p>
+          </div>
+          <p className="mt-2 text-xl font-semibold text-amber-700 tabular-nums">{formatMoney(d.slow_stock_value_flagged, d.currency)}</p>
+          <p className="mt-1 text-xs text-slate-500">
+            {bn(language, 'Of')} {formatMoney(d.total_stock_value, d.currency)} {bn(language, 'stock')}
+          </p>
+        </div>
+
+        <div className="glass-panel cp-card-lift cp-kpi-card rounded-2xl p-5">
+          <div className="cp-kpi-label flex items-center gap-2">
+            <span className="cp-kpi-icon"><DashboardKpiIcon name="receivables" /></span>
+            <p className="text-xs font-medium text-slate-500">{bn(language, 'Customers owe', 'গ্রাহকের কাছে পাওনা')}</p>
+          </div>
+          <p className="mt-2 text-xl font-semibold text-emerald-700 tabular-nums">{formatMoney(d.customers_owe, d.currency)}</p>
+          <p className="mt-1 text-xs text-slate-500">{formatMoney(d.overdue_receivables, d.currency)} {bn(language, 'overdue')}</p>
+        </div>
+
+        <div className="glass-panel cp-card-lift cp-kpi-card rounded-2xl p-5">
+          <div className="cp-kpi-label flex items-center gap-2">
+            <span className="cp-kpi-icon"><DashboardKpiIcon name="payables" /></span>
+            <p className="text-xs font-medium text-slate-500">{bn(language, 'We owe suppliers', 'সরবরাহকারীর কাছে দেনা')}</p>
+          </div>
+          <p className="mt-2 text-xl font-semibold text-slate-900 tabular-nums">{formatMoney(d.we_owe_suppliers, d.currency)}</p>
+          <p className="mt-1 text-xs text-slate-500">{bn(language, 'Open payables')}</p>
+        </div>
+      </section>
+
+      <section className="cp-dashboard-overview">
+        <article className="cp-forecast-panel glass-panel rounded-2xl p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-sm font-semibold text-slate-900">{bn(language, 'Cash forecast', 'নগদ পূর্বাভাস')}</h2>
+            <span className="text-xs text-slate-500">{language === 'bn' ? 'আগামী ১৪ দিন' : 'Next 14 days'}</span>
+          </div>
+
+          <div className="mt-4 h-56 w-full sm:h-60">
+            {forecastQuery.isLoading ? (
+              <p className="flex h-full items-center justify-center text-sm text-slate-500">
+                {bn(language, 'Loading forecast...', 'পূর্বাভাস লোড হচ্ছে...')}
+              </p>
+            ) : forecastQuery.isError ? (
+              <p role="alert" className="flex h-full items-center justify-center text-sm text-rose-400">
+                {bn(language, 'Unable to load forecast', 'পূর্বাভাস লোড করা যায়নি')}: {forecastQuery.error.message}
+              </p>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={chartData} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="2 5" stroke="var(--border-glass)" vertical={false} />
+                  <XAxis
+                    dataKey="date"
+                    axisLine={false}
+                    tickLine={false}
+                    tick={{ fontSize: 10, fill: 'var(--ink-muted)' }}
+                    tickFormatter={(value: string) => formatChartDate(value, false, language)}
+                    interval={Math.floor(chartData.length / 2)}
+                    minTickGap={12}
+                  />
+                  <YAxis
+                    width={58}
+                    domain={[Math.min(0, ...chartData.map((day) => day.projectedCash)), 'auto']}
+                    axisLine={false}
+                    tickLine={false}
+                    tickMargin={7}
+                    tick={{ fontSize: 10, fill: 'var(--ink-muted)' }}
+                    tickFormatter={(value: number) => formatForecastAxisMoney(value, d.currency)}
+                  />
+                  <Tooltip
+                    cursor={{ stroke: 'var(--border-glass)', strokeWidth: 1 }}
+                    labelFormatter={(value) => formatChartDate(String(value), true, language)}
+                    contentStyle={{
+                      backgroundColor: 'var(--bg-surface-strong)',
+                      color: 'var(--ink)',
+                      borderRadius: '10px',
+                      border: '1px solid var(--border-glass)',
+                      fontSize: '12px',
+                    }}
+                    formatter={(value) => [
+                      formatDashboardMoney(String(value ?? 0), d.currency),
+                      bn(language, 'Projected Closing Cash'),
+                    ]}
+                  />
+                  <ReferenceLine
+                    y={Number(d.min_cash_reserve)}
+                    stroke="#C69238"
+                    strokeDasharray="2 5"
+                    label={{
+                      value: `${bn(language, 'Reserve')} ${formatForecastAxisMoney(Number(d.min_cash_reserve), d.currency)}`,
+                      position: 'insideTopRight',
+                      fill: '#D8A64E',
+                      fontSize: 10,
+                    }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="projectedCash"
+                    name={bn(language, 'Projected closing cash')}
+                    stroke="#8BD763"
+                    strokeWidth={2.5}
+                    strokeDasharray="6 4"
+                    dot={false}
+                    activeDot={{ r: 4, fill: '#8BD763', stroke: 'var(--bg-surface-strong)', strokeWidth: 2 }}
+                    isAnimationActive
+                    animationDuration={700}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+
+          {fc?.limited_data && (
+            <p className="mt-2 text-[11px] text-slate-500">
+              {bn(language, 'Limited data: less than 14 days of history.', 'তথ্য সীমিত: ১৪ দিনের কম সময়ের হিসাব আছে।')}
+            </p>
+          )}
+        </article>
+
+        <aside className="cp-upcoming-panel glass-panel rounded-2xl p-4 sm:p-5">
+          <h2 className="text-sm font-semibold text-slate-900">
+            {bn(language, 'Upcoming payments', 'আসন্ন পরিশোধ')}
+          </h2>
+          <div className="mt-4 divide-y divide-[var(--border-glass)]">
+            {forecastQuery.isLoading ? (
+              <p className="py-3 text-sm text-slate-500">{bn(language, 'Loading payments...', 'পরিশোধের তথ্য লোড হচ্ছে...')}</p>
+            ) : forecastQuery.isError ? (
+              <p role="alert" className="py-3 text-sm text-rose-400">
+                {bn(language, 'Unable to load upcoming payments', 'আসন্ন পরিশোধের তথ্য লোড করা যায়নি')}
+              </p>
+            ) : upcomingPayments.length ? (
+              upcomingPayments.map((payment) => (
+                <div
+                  key={`${payment.record_id ?? payment.label}-${payment.due_on}`}
+                  className="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-slate-900">
+                      {getPaymentName(payment.label)}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {bn(language, 'Due', 'পরিশোধের তারিখ')} {payment.due_on ? formatPaymentDate(payment.due_on, language) : ''}
+                    </p>
+                  </div>
+                  <span className="shrink-0 text-sm font-semibold tabular-nums text-slate-900">
+                    {formatDashboardMoney(payment.amount, d.currency)}
+                  </span>
+                </div>
+              ))
+            ) : (
+              <p className="py-3 text-sm text-slate-500">
+                {bn(language, 'No upcoming payments.', 'আসন্ন কোনো পরিশোধ নেই।')}
+              </p>
+            )}
+          </div>
+        </aside>
+      </section>
+
+      <section className="cp-readiness-panel glass-panel rounded-2xl p-4 sm:p-5">
+        <h2 className="text-sm font-semibold text-slate-900">
+          {bn(language, 'Financial readiness', 'আর্থিক প্রস্তুতি')}
+        </h2>
+        <p className="mt-1 text-xs text-slate-500">
+          {bn(language, 'A guide for decisions, not a credit score or lending decision.', 'সিদ্ধান্ত নেওয়ার সহায়ক—এটি ঋণযোগ্যতার স্কোর বা ঋণ অনুমোদন নয়।')}
+        </p>
+
+        <div className="mt-3">
+          {d.readiness_summary.dimensions.map((dim) => (
+            <details key={dim.key} className="cp-readiness-row">
+              <summary className="cp-readiness-summary">
+                <span className="cp-readiness-chevron" aria-hidden="true">▸</span>
+                <span className="min-w-0 flex-1 text-sm font-medium">
+                  {bn(language, DIMENSION_LABEL[dim.key] ?? dim.label)}
+                </span>
+                <span className={`cp-readiness-status ${dim.status}`}>
+                  {getReadinessStatusLabel(dim.status, language)}
+                </span>
+              </summary>
+              <div className="cp-readiness-detail">
+                <p className="text-sm text-slate-500">
+                  {getDimensionSummary(dim.key, dim.evidence, d.currency, language) ||
+                    bn(language, formatFinancialCopy(dim.summary, d.currency))}
+                </p>
+                <dl className="mt-3 space-y-2 border-t border-[var(--border-glass)] pt-3">
+                  {Object.entries(dim.evidence).map(([key, value]) => (
+                    <div key={key} className="flex items-start justify-between gap-4 text-xs">
+                      <dt className="text-slate-500">{bn(language, EVIDENCE_META[key]?.label ?? key.replaceAll('_', ' '))}</dt>
+                      <dd className="shrink-0 text-right font-medium tabular-nums text-slate-900">
+                        {formatEvidenceValue(key, value, d.currency, language)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+                <p className="mt-3 text-xs leading-relaxed text-slate-500">
+                  <span className="font-semibold">{bn(language, 'A helpful next step')}</span>
+                  {' '}{getReadinessAction(dim.key, dim.status, language) || bn(language, formatFinancialCopy(dim.improvement_action, d.currency))}
+                </p>
+              </div>
+            </details>
+          ))}
+        </div>
+      </section>
+
+    </div>
+  )
+}
