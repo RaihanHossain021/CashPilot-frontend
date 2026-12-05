@@ -1,10 +1,12 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { demoToken, resetDemo } from '../demo'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { api } from '../api'
 import type { StoredOwnerProfile } from '../api'
 import type { BusinessOut } from '../types'
 import { normalizeText, REQUIRED_TEXT_PATTERN, REQUIRED_TEXT_TITLE } from '../validation'
-import { bn, useAppLanguage } from '../components/LanguageContext'
+import { bn, localizeDigits, useAppLanguage } from '../components/LanguageContext'
+import { LocalizedNumberInput } from '../components/LocalizedNumberInput'
 
 interface BusinessProfilePageProps {
   business: BusinessOut
@@ -24,6 +26,12 @@ export function BusinessProfilePage({ business, owner, onSignOut, onUpdated }: B
   const [reserve, setReserve] = useState(String(Number(business.min_cash_reserve)))
   const [slowDays, setSlowDays] = useState(String(business.slow_stock_days_threshold))
   const [saved, setSaved] = useState(false)
+  const alertEmailKey = ['alert-email', business.id]
+  const emailPreference = useQuery({ queryKey: alertEmailKey, queryFn: api.getAlertEmail })
+  const saveEmailPreference = useMutation({
+    mutationFn: api.updateAlertEmail,
+    onSuccess: (updated) => queryClient.setQueryData(alertEmailKey, updated),
+  })
 
   const mutation = useMutation({
     mutationFn: () => api.updateBusiness({
@@ -69,16 +77,29 @@ export function BusinessProfilePage({ business, owner, onSignOut, onUpdated }: B
             <p className="mt-1 text-sm text-slate-500">{bn(language, 'Set the thresholds used in stock insights and cash planning.')}</p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
-            <label className="block text-sm"><span className="font-medium text-slate-700">{bn(language, 'Slow-stock threshold (days)')}</span><input type="number" required min={1} max={365} step={1} value={slowDays} onChange={(event) => setSlowDays(event.target.value)} className={`${fieldClass} tabular-nums`} /><span className="mt-1.5 block text-xs leading-relaxed text-slate-500">{bn(language, 'Determines when products are considered slow-moving.')}</span></label>
-            <label className="block text-sm"><span className="font-medium text-slate-700">{bn(language, 'Minimum cash reserve')}</span><input type="number" required min={0} step="0.01" value={reserve} onChange={(event) => setReserve(event.target.value)} className={`${fieldClass} tabular-nums`} /><span className="mt-1.5 block text-xs leading-relaxed text-slate-500">{bn(language, 'The minimum cash amount your business aims to maintain.')}</span></label>
+            <label className="block text-sm"><span className="font-medium text-slate-700">{bn(language, 'Slow-stock threshold (days)')}</span><LocalizedNumberInput required min={1} max={365} step={1} value={slowDays} onValueChange={setSlowDays} className={`${fieldClass} tabular-nums`} /><span className="mt-1.5 block text-xs leading-relaxed text-slate-500">{bn(language, 'Determines when products are considered slow-moving.')}</span></label>
+            <label className="block text-sm"><span className="font-medium text-slate-700">{bn(language, 'Minimum cash reserve')}</span><LocalizedNumberInput required min={0} step="0.01" value={reserve} onValueChange={setReserve} className={`${fieldClass} tabular-nums`} /><span className="mt-1.5 block text-xs leading-relaxed text-slate-500">{bn(language, 'The minimum cash amount your business aims to maintain.')}</span></label>
           </div>
-          {mutation.isError && <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{mutation.error.message}</p>}
+          {mutation.isError && <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{bn(language, mutation.error.message)}</p>}
           {saved && <p role="status" className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{bn(language, 'Business profile saved.')}</p>}
           <div className="mt-5 flex justify-end">
             <button type="submit" disabled={mutation.isPending} className="cp-btn min-h-[42px] rounded-xl bg-[#0d7480] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0a5c66] disabled:opacity-60">{mutation.isPending ? bn(language, 'Saving...') : bn(language, 'Save changes')}</button>
           </div>
         </section>
       </form>
+
+      <section className={sectionClass} aria-labelledby="alert-email-title">
+        <h2 id="alert-email-title" className="text-lg font-semibold text-slate-900">{bn(language, 'Email alerts', 'ইমেইল সতর্কতা')}</h2>
+        <label className="mt-3 flex items-center gap-3 text-sm font-medium">
+          <input type="checkbox" checked={emailPreference.data?.enabled ?? false}
+            disabled={!emailPreference.data || saveEmailPreference.isPending}
+            onChange={(event) => saveEmailPreference.mutate(event.target.checked)} />
+          {bn(language, 'Email me when my business becomes Critical', 'ব্যবসার অবস্থা সংকটজনক হলে ইমেইল পাঠান')}
+        </label>
+        <p className="mt-2 text-sm text-slate-500">{bn(language, 'Alerts go to your registered email address.', 'সতর্কতা আপনার নিবন্ধিত ইমেইল ঠিকানায় পাঠানো হবে.')}</p>
+        {(emailPreference.isError || saveEmailPreference.isError) &&
+          <p role="alert" className="mt-2 text-sm text-red-700">{bn(language, 'Could not update email alerts. Please try again.', 'ইমেইল সতর্কতার সেটিংস হালনাগাদ করা যায়নি। আবার চেষ্টা করুন।')}</p>}
+      </section>
 
       <section className={sectionClass} aria-labelledby="account-session-title">
         <div className="mb-4 border-b border-slate-900/8 pb-4">
@@ -89,13 +110,19 @@ export function BusinessProfilePage({ business, owner, onSignOut, onUpdated }: B
           <h3 className="text-sm font-semibold text-slate-800">{bn(language, 'Business Owner')}</h3>
           {owner ? (
             <dl className="mt-3 grid gap-4 sm:grid-cols-2">
-              <div><dt className="text-xs font-medium text-slate-500">{bn(language, 'Full name')}</dt><dd className="mt-1 break-words text-sm font-medium text-slate-800">{owner.name}</dd></div>
+              <div><dt className="text-xs font-medium text-slate-500">{bn(language, 'Full name')}</dt><dd className="mt-1 break-words text-sm font-medium text-slate-800">{localizeDigits(owner.name, language)}</dd></div>
               <div><dt className="text-xs font-medium text-slate-500">{bn(language, 'Email address')}</dt><dd className="mt-1 break-words text-sm font-medium text-slate-800">{owner.email}</dd></div>
             </dl>
           ) : (
             <p className="mt-2 text-sm text-slate-500">{bn(language, 'Owner details aren’t available for this session.')}</p>
           )}
         </div>
+      {business.id === demoToken && <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-sm">
+        <span>{bn(language, 'Demo workspace · Changes are saved in this browser.', 'ডেমো · পরিবর্তন এই ব্রাউজারে সংরক্ষিত হয়।')}</span>
+        <button className="underline" onClick={() => {
+          if (window.confirm(bn(language, 'Replace your demo changes with the original sample data?', 'নমুনা তথ্য ফিরিয়ে আনবেন?'))) { resetDemo(); window.location.reload() }
+        }}>{bn(language, 'Reset demo', 'ডেমো রিসেট')}</button>
+      </div>}
         <button type="button" onClick={onSignOut} className="cp-btn min-h-[42px] rounded-xl border border-red-700/20 px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-500/10">{bn(language, 'Sign Out')}</button>
       </section>
     </div>

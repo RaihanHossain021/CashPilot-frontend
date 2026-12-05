@@ -104,6 +104,7 @@ export interface ProductCreatePayload {
 }
 
 export interface ProductWithInitialStockPayload {
+  notes?: string | null;
   product: ProductCreatePayload;
   qty: string;
   unit_cost: string;
@@ -172,6 +173,8 @@ export interface VoiceCommandItem {
 }
 
 export interface VoiceCommandDraft {
+  notes?: string | null;
+  no_opening_stock?: boolean | null;
   action: 'create' | 'delete' | 'unknown';
   entity: 'product' | 'customer' | 'supplier' | 'transaction' | 'stock' | 'unknown';
   name?: string | null;
@@ -317,7 +320,19 @@ export interface RecommendationOut {
   suggested_scenario: ScenarioRequestPayload | null;
 }
 
+export interface BusinessAlert {
+  status: 'critical' | 'watch' | 'healthy' | 'insufficient_data'
+  as_of: string
+  limited_data: boolean
+  reasons: Array<{
+    code: string
+    severity: 'critical' | 'watch'
+    evidence: Record<string, string>
+  }>
+}
+
 export interface DashboardResponse {
+  business_alert: BusinessAlert
   currency: string;
   period_days: number;
   cash_on_hand: string;

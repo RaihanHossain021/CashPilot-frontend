@@ -3,7 +3,6 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   Area,
   CartesianGrid,
-  Legend,
   Line,
   LineChart,
   ReferenceLine,
@@ -12,13 +11,15 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { api, formatMoney } from '../api'
+import { api, formatDate, formatMoney, formatNumber, localizeDigits } from '../api'
 import type {
   BusinessOut,
   ScenarioRequestPayload,
   ScenarioResponse,
 } from '../types'
 import { bn, useAppLanguage } from '../components/LanguageContext'
+import { LocalizedDateInput } from '../components/LocalizedDateInput'
+import { LocalizedNumberInput } from '../components/LocalizedNumberInput'
 
 interface ScenarioLabPageProps {
   business: BusinessOut
@@ -42,10 +43,10 @@ function addDaysIso(baseIso: string, days: number): string {
   return dt.toISOString().slice(0, 10)
 }
 
-function formatSignedMoney(val: string, currency: string): string {
+function formatSignedMoney(val: string, currency: string, language: 'en' | 'bn'): string {
   const num = Number(val)
   const prefix = num > 0 ? '+' : ''
-  return `${prefix}${formatMoney(val, currency)}`
+  return `${prefix}${formatMoney(val, currency, language)}`
 }
 
 export function ScenarioLabPage({
@@ -268,7 +269,7 @@ export function ScenarioLabPage({
       collect_dues: `Collect ${collectPct}% dues`,
       delay_payment: `Delay ${Math.min(delayDays, horizonDays)}d`,
       reorder_less: `Reorder -${reorderPct}%`,
-      planned_purchase: `Purchase ${formatMoney(purchaseAmount, business.currency)}`,
+      planned_purchase: `${bn(language, 'Purchase')} ${formatMoney(purchaseAmount, business.currency, language)}`,
     }
     const label = labelMap[scenarioType]
     const key = `${scenarioType}-${horizonDays}-${label}`
@@ -303,7 +304,7 @@ export function ScenarioLabPage({
       values.push(baseVal, simVal)
 
       const row: Record<string, string | number> = {
-        date: bDay.date.slice(5),
+        date: bDay.date,
         baseline: baseVal,
         simulated: simVal,
       }
@@ -367,7 +368,7 @@ export function ScenarioLabPage({
           </div>
         </div>
 
-        {compareDefaultsMutation.isError && <p role="alert" className="mt-3 text-xs text-red-700">{compareDefaultsMutation.error.message}</p>}
+        {compareDefaultsMutation.isError && <p role="alert" className="mt-3 text-xs text-red-700">{bn(language, compareDefaultsMutation.error.message)}</p>}
 
         {prefillNotice && (
           <div className="mt-4 rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-800">
@@ -523,31 +524,29 @@ export function ScenarioLabPage({
                 <span className="font-medium text-slate-700">
                   {bn(language, 'Purchase amount')} ({business.currency})
                 </span>
-                <input
-                  type="number"
+                <LocalizedNumberInput
                   required
                   min="0.01"
                   step="0.01"
                   value={purchaseAmount}
                   aria-invalid={scenarioType === 'planned_purchase' && !purchaseAmountIsValid}
-                  onChange={(e) => { setPurchaseAmount(e.target.value); scenarioMutation.reset() }}
+                  onValueChange={(value) => { setPurchaseAmount(value); scenarioMutation.reset() }}
                   className={`cp-input mt-1 w-full rounded-xl px-3 py-2 text-sm tabular-nums ${scenarioType === 'planned_purchase' && !purchaseAmountIsValid ? 'cp-validation-invalid' : ''}`}
                 />
                 {scenarioType === 'planned_purchase' && !purchaseAmountIsValid && <span role="alert" className="mt-1 block text-[11px] text-red-700">{bn(language, 'Enter a valid purchase amount greater than zero, with up to two decimal places.')}</span>}
               </label>
               <label className="block text-xs">
                 <span className="font-medium text-slate-700">
-                  Purchase date ({minPurchaseDate} to {maxPurchaseDate})
+                  {bn(language, 'Purchase date')} ({formatDate(minPurchaseDate, language)}–{formatDate(maxPurchaseDate, language)})
                 </span>
-                <input
-                  type="date"
+                <LocalizedDateInput
                   required
                   min={minPurchaseDate}
                   max={maxPurchaseDate}
                   value={purchaseDate}
                   aria-invalid={scenarioType === 'planned_purchase' && !purchaseDateIsValid}
-                  className={`cp-input mt-1 w-full rounded-xl px-3 py-2 text-sm ${scenarioType === 'planned_purchase' && !purchaseDateIsValid ? 'cp-validation-invalid' : ''}`}
-                  onChange={(e) => { scenarioMutation.reset(); setPurchaseDate(e.target.value) }}
+                  className={`cp-input w-full rounded-xl px-3 py-2 text-sm ${scenarioType === 'planned_purchase' && !purchaseDateIsValid ? 'cp-validation-invalid' : ''}`}
+                  onValueChange={(value) => { scenarioMutation.reset(); setPurchaseDate(value) }}
                 />
                 {scenarioType === 'planned_purchase' && !purchaseDateIsValid && <span role="alert" className="mt-1 block text-[11px] text-red-700">{bn(language, 'Choose a date within the available purchase window.')}</span>}
               </label>
@@ -558,7 +557,7 @@ export function ScenarioLabPage({
 
       {scenarioMutation.isError && (
         <div role="alert" className="glass-panel rounded-2xl p-4 border-red-200 text-xs text-red-700">
-          {scenarioMutation.error.message}
+          {bn(language, scenarioMutation.error.message)}
         </div>
       )}
 
@@ -578,23 +577,24 @@ export function ScenarioLabPage({
                   Number(lastResult.impact.cash_impact) >= 0 ? 'text-emerald-700' : 'text-red-700'
                 }`}
               >
-                {formatSignedMoney(lastResult.impact.cash_impact, lastResult.currency)}
+                {formatSignedMoney(lastResult.impact.cash_impact, lastResult.currency, language)}
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                {bn(language, 'Lowest')}: {formatMoney(lastResult.simulated.lowest_cash_amount, lastResult.currency)}
+                {bn(language, 'Lowest')}: {formatMoney(lastResult.simulated.lowest_cash_amount, lastResult.currency, language)}
               </p>
             </div>
 
             <div className="glass-panel rounded-2xl p-5">
               <p className="text-xs font-medium text-slate-500">{bn(language, 'Gap reduction vs. reserve')}</p>
               <p className="mt-1.5 text-xl font-semibold tabular-nums text-[#0d7480]">
-                {formatSignedMoney(lastResult.impact.gap_reduction_vs_reserve, lastResult.currency)}
+                {formatSignedMoney(lastResult.impact.gap_reduction_vs_reserve, lastResult.currency, language)}
               </p>
               <p className="mt-1 text-xs text-slate-500">
                 {bn(language, 'Simulated gap')}:{' '}
                 {formatMoney(
                   lastResult.simulated.estimated_cash_gap_vs_reserve,
                   lastResult.currency,
+                  language,
                 )}
               </p>
             </div>
@@ -607,8 +607,8 @@ export function ScenarioLabPage({
                 }`}
               >
                 {lastResult.impact.breach_days_change > 0
-                  ? `+${lastResult.impact.breach_days_change}`
-                  : lastResult.impact.breach_days_change}{' '}
+                  ? `+${formatNumber(lastResult.impact.breach_days_change, language)}`
+                  : formatNumber(lastResult.impact.breach_days_change, language)}{' '}
                 {bn(language, 'days')}
               </p>
               {lastResult.impact.affordable_above_reserve !== null && (
@@ -631,7 +631,7 @@ export function ScenarioLabPage({
                 {bn(language, 'Trapped internal capital (Context only)')}
               </p>
               <p className="mt-1.5 text-xl font-semibold tabular-nums text-slate-900">
-                {formatMoney(lastResult.impact.trapped_internal_capital, lastResult.currency)}
+                {formatMoney(lastResult.impact.trapped_internal_capital, lastResult.currency, language)}
               </p>
               <p className="mt-1 text-[11px] text-slate-500">{bn(language, 'Unchanged by scenario')}</p>
             </div>
@@ -642,7 +642,7 @@ export function ScenarioLabPage({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-lg font-semibold text-slate-900">
-                  {bn(language, 'Baseline vs. Simulated Closing Cash')} ({horizonDays} {bn(language, 'days')})
+                  {bn(language, 'Baseline vs. Simulated Closing Cash')} ({formatNumber(horizonDays, language)} {bn(language, 'days')}, {lastResult.currency})
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">{lastResult.impact.assumption_note}</p>
                 {lastResult.impact.affordability_note && (
@@ -678,7 +678,7 @@ export function ScenarioLabPage({
 
             <div className="mt-3 h-[22rem] w-full sm:h-[25rem]">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={chartData} margin={{ top: 6, right: 4, left: 0, bottom: 0 }}>
+                <LineChart data={chartData} margin={{ top: 16, right: 8, left: 0, bottom: 4 }}>
                   <defs>
                     <linearGradient id="scenarioBaselineFill" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stopColor="#38C9D9" stopOpacity={0.22} />
@@ -699,10 +699,33 @@ export function ScenarioLabPage({
                     </filter>
                   </defs>
                   <CartesianGrid strokeDasharray="3 4" stroke="var(--border-glass)" vertical={false} />
-                  <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: 'var(--ink-muted)' }} />
-                  <YAxis domain={yDomain} axisLine={false} tickLine={false} width={92} tick={{ fontSize: 11, fill: 'var(--ink-muted)' }} tickFormatter={(value: number) => formatMoney(value, lastResult.currency)} />
+                  <XAxis
+                    dataKey="date"
+                    axisLine={false}
+                    tickLine={false}
+                    height={34}
+                    tickMargin={12}
+                    minTickGap={18}
+                    interval="preserveStartEnd"
+                    padding={{ left: 16, right: 16 }}
+                    tick={{ fontSize: 11, fill: 'var(--ink-muted)' }}
+                    tickFormatter={(value: string) => formatDate(value, language, { day: 'numeric', month: 'short' })}
+                  />
+                  <YAxis
+                    domain={yDomain}
+                    axisLine={false}
+                    tickLine={false}
+                    width={72}
+                    tickMargin={8}
+                    tick={{ fontSize: 11, fill: 'var(--ink-muted)' }}
+                    tickFormatter={(value: number) => formatNumber(value, language, {
+                      notation: 'compact', maximumFractionDigits: 2,
+                    })}
+                  />
                   <Tooltip
                     cursor={{ stroke: 'rgba(56, 201, 217, 0.38)', strokeWidth: 1 }}
+                    labelFormatter={(value) => formatDate(String(value), language, { day: 'numeric', month: 'short' })}
+                    itemStyle={{ color: 'var(--ink)' }}
                     labelStyle={{ color: 'var(--ink)', fontWeight: 600, paddingBottom: 4 }}
                     contentStyle={{
                       backgroundColor: 'var(--bg-surface-strong)',
@@ -714,7 +737,7 @@ export function ScenarioLabPage({
                       fontSize: '12px',
                     }}
                     formatter={(val, name) => [
-                      formatMoney(String(val ?? 0), lastResult.currency),
+                      formatMoney(String(val ?? 0), lastResult.currency, language),
                       String(name ?? ''),
                     ]}
                   />
@@ -722,7 +745,6 @@ export function ScenarioLabPage({
                     y={Number(lastResult.baseline.min_cash_reserve)}
                     stroke="#FB7185"
                     strokeDasharray="5 5"
-                    label={{ value: bn(language, 'Min Reserve'), fill: '#FDA4AF', fontSize: 11 }}
                   />
                   <ReferenceLine y={0} stroke="rgba(154, 184, 172, 0.35)" />
                   <Area
@@ -730,6 +752,7 @@ export function ScenarioLabPage({
                     dataKey="baseline"
                     name={bn(language, 'Baseline')}
                     legendType="none"
+                    tooltipType="none"
                     stroke="none"
                     fill="url(#scenarioBaselineFill)"
                     isAnimationActive
@@ -741,6 +764,7 @@ export function ScenarioLabPage({
                     dataKey="simulated"
                     name={bn(language, 'Simulated (Active)')}
                     legendType="none"
+                    tooltipType="none"
                     stroke="none"
                     fill="url(#scenarioSimulatedFill)"
                     isAnimationActive
@@ -788,16 +812,22 @@ export function ScenarioLabPage({
                       animationEasing="ease-out"
                     />
                   ))}
-                  <Legend
-                    verticalAlign="bottom"
-                    align="right"
-                    height={34}
-                    iconSize={8}
-                    wrapperStyle={{ fontSize: 11, paddingTop: 8 }}
-                  />
                 </LineChart>
               </ResponsiveContainer>
             </div>
+            <ul className="mt-2 flex flex-wrap justify-start gap-x-5 gap-y-2 text-xs text-slate-600 sm:justify-end">
+              {[
+                { key: 'baseline', label: bn(language, 'Baseline'), color: '#38C9D9', dashed: true },
+                { key: 'active', label: bn(language, 'Simulated (Active)'), color: '#00D69A', dashed: false },
+                { key: 'reserve', label: bn(language, 'Min Reserve'), color: '#FB7185', dashed: true },
+                ...activePinned.map((pin) => ({ key: pin.key, label: `${bn(language, 'Simulated')}: ${bn(language, pin.label)}`, color: pin.color, dashed: false })),
+              ].map(({ key, label, color, dashed }) => (
+                <li key={key} className="flex min-w-0 items-center gap-2">
+                  <span aria-hidden="true" className={`w-4 shrink-0 border-t-2 ${dashed ? 'border-dashed' : ''}`} style={{ borderColor: color }} />
+                  <span className="break-words">{label}</span>
+                </li>
+              ))}
+            </ul>
           </section>
 
           {/* Side-by-side Pinned Comparison Table */}
@@ -829,22 +859,23 @@ export function ScenarioLabPage({
                           {bn(language, pin.label)}
                         </td>
                         <td className="py-2.5 pr-4 text-right tabular-nums">
-                          {formatMoney(pin.response.simulated.lowest_cash_amount, lastResult.currency)}
+                          {formatMoney(pin.response.simulated.lowest_cash_amount, lastResult.currency, language)}
                         </td>
                         <td className="py-2.5 pr-4 text-right tabular-nums font-semibold text-[#0d7480]">
-                          {formatSignedMoney(pin.response.impact.cash_impact, lastResult.currency)}
+                          {formatSignedMoney(pin.response.impact.cash_impact, lastResult.currency, language)}
                         </td>
                         <td className="py-2.5 pr-4 text-right tabular-nums">
                           {formatMoney(
                             pin.response.simulated.estimated_cash_gap_vs_reserve,
                             lastResult.currency,
+                            language,
                           )}
                         </td>
                         <td className="py-2.5 pr-4 text-right tabular-nums">
-                          {pin.response.impact.breach_days_change}
+                          {formatNumber(pin.response.impact.breach_days_change, language)}
                         </td>
                         <td className="py-2.5 text-xs text-slate-500">
-                          {pin.response.impact.assumption_note}
+                          {localizeDigits(bn(language, pin.response.impact.assumption_note), language)}
                         </td>
                       </tr>
                     ))}

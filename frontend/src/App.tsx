@@ -30,6 +30,7 @@ function App() {
     queryKey: ['business'],
     queryFn: api.getBusiness,
     enabled: hasToken,
+    networkMode: 'always',
     retry: false,
   })
 
@@ -98,11 +99,17 @@ function App() {
     )
   }
 
-  if (businessQuery.isLoading || !businessQuery.data) {
+  if (!businessQuery.data) {
     return (
       <main className="min-h-screen flex items-center justify-center p-6">
         <div className="glass-panel rounded-2xl px-6 py-4 text-sm text-slate-600">
-          {bn(language, 'Loading your CashPilot workspace...')}
+          <p role="status">{businessQuery.isError
+            ? bn(language, 'Could not load your saved workspace. Retry the connection or return to sign in to open the demo.', 'সংরক্ষিত কর্মক্ষেত্র খোলা যায়নি। আবার চেষ্টা করুন অথবা ডেমো খুলতে সাইন ইন পৃষ্ঠায় ফিরুন।')
+            : bn(language, 'Loading your CashPilot workspace...')}</p>
+          <div className="mt-3 flex flex-wrap gap-4">
+            {businessQuery.isError && <button className="underline" onClick={() => void businessQuery.refetch()}>{bn(language, 'Retry', 'আবার চেষ্টা করুন')}</button>}
+            <button className="underline" onClick={handleSignOut}>{bn(language, 'Return to sign in', 'সাইন ইন পৃষ্ঠায় ফিরুন')}</button>
+          </div>
         </div>
       </main>
     )

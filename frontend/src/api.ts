@@ -1,3 +1,4 @@
+import { demoMethods, demoToken } from './demo'
 import type {
   AdvisorAskResponse,
   AdvisorLogOut,
@@ -30,8 +31,12 @@ import type {
   VoiceCommandDraft,
   VoiceCommandParseResponse,
 } from './types'
+import { localizeDigits, type AppLanguage } from './components/LanguageContext'
+
+export { localizeDigits } from './components/LanguageContext'
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
+const backendEnabled = Boolean(API_BASE_URL) || import.meta.env.VITE_USE_BACKEND_PROXY === 'true'
 const TOKEN_STORAGE_KEY = 'cashpilot_access_token'
 const OWNER_STORAGE_KEY = 'cashpilot_owner_profile'
 
@@ -46,7 +51,8 @@ export class ApiError extends Error {
 }
 
 export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_STORAGE_KEY)
+  const token = localStorage.getItem(TOKEN_STORAGE_KEY)
+  return backendEnabled || token === demoToken ? token : null
 }
 
 export function setStoredToken(token: string | null): void {
@@ -76,17 +82,42 @@ export function setStoredOwner(owner: StoredOwnerProfile | null): void {
   else localStorage.removeItem(OWNER_STORAGE_KEY)
 }
 
-export function formatMoney(decimalStr: string | number | null | undefined, currency: string): string {
-  if (decimalStr === null || decimalStr === undefined) return `0.00 ${currency}`
-  const num = typeof decimalStr === 'number' ? decimalStr : Number(decimalStr)
-  if (!Number.isFinite(num)) return `${decimalStr} ${currency}`
-  return `${num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`
+export function formatNumber(
+  value: string | number,
+  language: AppLanguage = 'en',
+  options: Intl.NumberFormatOptions = {},
+): string {
+  const num = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(num)) return localizeDigits(value, language)
+  return num.toLocaleString(language === 'bn' ? 'bn-BD' : 'en-US', options)
 }
 
-export function formatQty(decimalStr: string): string {
+export function formatMoney(
+  decimalStr: string | number | null | undefined,
+  currency: string,
+  language: AppLanguage = 'en',
+): string {
+  if (decimalStr === null || decimalStr === undefined) return `${formatNumber(0, language, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`
+  const num = typeof decimalStr === 'number' ? decimalStr : Number(decimalStr)
+  if (!Number.isFinite(num)) return `${localizeDigits(decimalStr, language)} ${currency}`
+  return `${formatNumber(num, language, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`
+}
+
+export function formatQty(decimalStr: string, language: AppLanguage = 'en'): string {
   const num = Number(decimalStr)
-  if (!Number.isFinite(num)) return decimalStr
-  return num.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+  if (!Number.isFinite(num)) return localizeDigits(decimalStr, language)
+  return formatNumber(num, language, { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+}
+
+export function formatDate(
+  value: string,
+  language: AppLanguage = 'en',
+  options: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short', year: 'numeric' },
+): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) return localizeDigits(value, language)
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  return new Intl.DateTimeFormat(language === 'bn' ? 'bn-BD' : 'en-GB', options).format(date)
 }
 
 export function newIdempotencyKey(prefix: string): string {
@@ -98,6 +129,7 @@ export function newIdempotencyKey(prefix: string): string {
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredToken()
+  if (!backendEnabled) throw new Error('Account sign-in requires a backend connection. Choose Load FreshBasket Mart Demo to continue.')
   const headers = new Headers(options.headers)
   if (!headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json')
@@ -125,13 +157,14 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     } catch {
       // ignore non-JSON errors
     }
+    if (res.status === 404 && !res.headers.get('content-type')?.includes('application/json')) throw new Error('Backend unavailable.')
     throw new ApiError(res.status, detail)
   }
 
   return (await res.json()) as T
 }
 
-export const api = {
+const remoteApi = {
   register(payload: { email: string; password: string; name: string }): Promise<RegistrationCodeResponse> {
     return request<RegistrationCodeResponse>('/api/v1/auth/register', {
       method: 'POST',
@@ -182,7 +215,7 @@ export const api = {
     return request<SeedDemoResponse>('/api/v1/dev/seed', { method: 'POST' })
   },
   getBusiness(): Promise<BusinessOut> {
-    return request<BusinessOut>('/api/v1/business')
+    return request<BusinessOut>('/api/v1/business', { signal: AbortSignal.timeout(10000) })
   },
   createBusiness(payload: BusinessCreatePayload): Promise<BusinessOut> {
     return request<BusinessOut>('/api/v1/business', {
@@ -203,6 +236,15 @@ export const api = {
   },
   getDashboard(days: 14 | 30 = 14): Promise<DashboardResponse> {
     return request<DashboardResponse>(`/api/v1/dashboard?days=${days}`)
+  },
+  getAlertEmail(): Promise<{ enabled: boolean }> {
+    return request('/api/v1/business/alert-email')
+  },
+  updateAlertEmail(enabled: boolean): Promise<{ enabled: boolean }> {
+    return request('/api/v1/business/alert-email', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    })
   },
   getReadiness(days: 14 | 30 = 14): Promise<ReadinessResponse> {
     return request<ReadinessResponse>(`/api/v1/readiness?days=${days}`)
@@ -334,6 +376,7 @@ export const api = {
     language: 'en' | 'bn'
     today: string
     draft?: VoiceCommandDraft | null
+    pending_field?: string | null
   }): Promise<VoiceCommandParseResponse> {
     return request<VoiceCommandParseResponse>('/api/v1/voice/parse-command', {
       method: 'POST',
@@ -369,3 +412,15 @@ export const api = {
     })
   },
 }
+
+// Resolve the session at call time, including when React Query retains a method.
+export const api = new Proxy(remoteApi, {
+  get(target, method: keyof typeof remoteApi) {
+    return async (...args: unknown[]) => {
+      if (getStoredToken() !== demoToken) return Reflect.apply(target[method], target, args)
+      const handler = demoMethods[method as keyof typeof demoMethods]
+      if (!handler) throw new Error('This feature needs a backend connection.')
+      return Reflect.apply(handler, demoMethods, args)
+    }
+  },
+})
